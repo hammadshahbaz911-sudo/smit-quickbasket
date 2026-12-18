@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from copilot.logs import log_event
+from copilot.cli import main
+from copilot.logs import log_event, summarize_logs
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
@@ -174,3 +175,67 @@ def test_L3b_log_levels_are_valid(tmp_path: Path, level: str):
     path = tmp_path / "copilot.jsonl"
     line = log_event(path, "error", level=level, where="test", error="boom")
     assert line["level"] == level
+
+
+def test_L7a_summary_counts_expected_events(tmp_path: Path):
+    path = tmp_path / "copilot.jsonl"
+    log_event(path, "message_in", level="INFO", thread_id="t1", text="hello")
+    log_event(path, "message_out", level="INFO", thread_id="t1", text="hi")
+    log_event(path, "tool_call", level="INFO", tool="get_order", args={}, ok=True, ms=1)
+    log_event(path, "tool_call", level="INFO", tool="get_order", args={}, ok=False, ms=2)
+    log_event(path, "guardrail_blocked", level="WARNING", rule="jailbreak", text="x")
+    log_event(path, "prompt_leak_blocked", level="WARNING")
+    log_event(path, "approval", level="INFO", tool="issue_refund", decision="approve", reason="ok")
+    log_event(path, "approval", level="INFO", tool="issue_refund", decision="auto", reason="auto")
+    log_event(path, "approval", level="INFO", tool="issue_refund", decision="reject", reason="no")
+    log_event(path, "error", level="ERROR", where="tool", error="boom")
+
+    assert summarize_logs(path) == {
+        "messages_in": 1,
+        "messages_out": 1,
+        "tool_calls": 2,
+        "tool_errors": 1,
+        "blocked": 2,
+        "refunds_approved": 2,
+        "refunds_rejected": 1,
+        "errors": 1,
+    }
+
+
+def test_L7b_missing_log_summary_is_zeros(tmp_path: Path):
+    path = tmp_path / "missing" / "copilot.jsonl"
+    assert summarize_logs(path) == {
+        "messages_in": 0,
+        "messages_out": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "blocked": 0,
+        "refunds_approved": 0,
+        "refunds_rejected": 0,
+        "errors": 0,
+    }
+
+
+def test_L8a_logs_command_prints_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    path = tmp_path / "copilot.jsonl"
+    log_event(path, "message_in", level="INFO", thread_id="t1", text="hello")
+    log_event(path, "message_out", level="INFO", thread_id="t1", text="hi")
+
+    assert main(["logs"], log_path=path) == 0
+    output = capsys.readouterr().out
+    assert "messages_in" in output
+    assert "messages_out" in output
+    assert "tool_calls" in output
+
+
+def test_L8b_logs_last_lines_readable(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    path = tmp_path / "copilot.jsonl"
+    log_event(path, "message_in", level="INFO", thread_id="t1", text="hello")
+    log_event(path, "tool_call", level="INFO", thread_id="t1", tool="get_order", args={}, ok=True, ms=1)
+    log_event(path, "message_out", level="INFO", thread_id="t1", text="done")
+
+    assert main(["logs", "--last", "2"], log_path=path) == 0
+    output = capsys.readouterr().out
+    assert "message_out" in output
+    assert "tool_call" in output
+    assert "message_in" not in output
