@@ -51,3 +51,66 @@ def log_event(path: str | Path, event: str, level: str = "INFO", **fields: Any) 
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     return record
+
+
+def _read_log_events(path: str | Path) -> list[dict[str, Any]]:
+    """Read parseable JSON lines from a log file; a missing file is empty."""
+    log_path = Path(path)
+    if not log_path.exists():
+        return []
+    events: list[dict[str, Any]] = []
+    with log_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
+def summarize_logs(path: str | Path) -> dict[str, int]:
+    """Return the exact summary counts required by TECH-REQUIREMENTS.md."""
+    summary = {
+        "messages_in": 0,
+        "messages_out": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "blocked": 0,
+        "refunds_approved": 0,
+        "refunds_rejected": 0,
+        "errors": 0,
+    }
+    for event in _read_log_events(path):
+        name = event.get("event")
+        level = event.get("level")
+        if name == "message_in":
+            summary["messages_in"] += 1
+        elif name == "message_out":
+            summary["messages_out"] += 1
+        elif name == "tool_call":
+            summary["tool_calls"] += 1
+            if event.get("ok") is False:
+                summary["tool_errors"] += 1
+        elif name in {"guardrail_blocked", "prompt_leak_blocked"}:
+            summary["blocked"] += 1
+        elif name == "approval" and event.get("tool") == "issue_refund":
+            decision = event.get("decision")
+            if decision in {"approve", "auto"}:
+                summary["refunds_approved"] += 1
+            elif decision == "reject":
+                summary["refunds_rejected"] += 1
+        if level == "ERROR":
+            summary["errors"] += 1
+    return summary
+
+
+def last_log_events(path: str | Path, count: int) -> list[dict[str, Any]]:
+    """Return the last ``count`` readable log events."""
+    if count <= 0:
+        return []
+    return _read_log_events(path)[-count:]
