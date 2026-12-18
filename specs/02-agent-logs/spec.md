@@ -1,7 +1,7 @@
 # Spec: Support chat agent and logs
 
 - Feature: 02 Support chat agent and logs
-- Status: Checked
+- Status: Done
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
 
@@ -82,3 +82,4 @@ Support staff need a terminal copilot that can answer QuickBasket questions usin
 
 ## 8. Change log
 - v1 (2026-12-18): first version, checked against CLIENT-BRIEF.md R24 to R29 and L1 to L8 and TECH-REQUIREMENTS.md sections 4 to 6.
+- v2 (2026-12-18): status set to Done after 69 tests passed and the manual chat/log checks matched the assignment.
