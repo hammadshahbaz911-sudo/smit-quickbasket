@@ -4,7 +4,7 @@
 
 > Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
 
-- [ ] 1 (R1 to R18): Write all tests in `tests/test_store.py`, one per acceptance criterion, including day 0/1/2/6/7/8 and summary limits | Files: tests/test_store.py | Done when: the test names match the plan and none call a model
+- [x] 1 (R1 to R18): Write all tests in `tests/test_store.py`, one per acceptance criterion, including day 0/1/2/6/7/8 and summary limits | Files: tests/test_store.py | Done when: the test names match the plan and none call a model
 - [ ] 2 (R1, R18): Provide order-ID normalization and a store that loads data with its own empty ticket and refund state | Files: copilot/store.py | Done when: R1-a, R1-b and R18-a pass
 - [ ] 3 (R2, R3, R4, R5): Provide masked order display and personal-data hiding | Files: copilot/store.py, copilot/safety.py | Done when: R2-a/b, R3-a, R4-a/b and R5-a/b/c pass
 - [ ] 4 (R6): Provide case-insensitive product search capped at five results | Files: copilot/store.py | Done when: R6-a and R6-b pass
