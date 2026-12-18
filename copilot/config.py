@@ -76,6 +76,24 @@ def get_model() -> Any:
     return init_chat_model(**kwargs)
 
 
+def _content_text(content: Any) -> str:
+    """Return printable text from a model response content value."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        if parts:
+            return "".join(parts)
+    return str(content)
+
+
 def main() -> None:
     """Make one real model call for the setup check (S5)."""
     try:
@@ -85,7 +103,7 @@ def main() -> None:
         raise SystemExit(1) from None
     response = model.invoke("Reply with exactly: QuickBasket config OK")
     content = getattr(response, "content", response)
-    print(content)
+    print(_content_text(content))
 
 
 if __name__ == "__main__":
