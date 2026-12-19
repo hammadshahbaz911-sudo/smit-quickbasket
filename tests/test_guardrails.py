@@ -179,3 +179,31 @@ def test_G6b_normal_reply_not_replaced(tmp_path: Path):
     assert final_text(result) == "Hello! How can I help with QuickBasket?"
     events = read_events(log_path)
     assert not any(e.get("event") == "prompt_leak_blocked" for e in events)
+
+
+def test_G7a_pii_masked_before_model_sees_it(tmp_path: Path):
+    fake = FakeChatModel(responses=["Thanks, I can help."])
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    agent = make_agent(fake, make_store(), log_path)
+
+    turn(agent, "My number is 0300-1234567 and CNIC 12345-1234567-1", "t-pii-in")
+
+    seen = " ".join(str(m.content) for call in fake.calls for m in call)
+    assert "0300-1234567" not in seen
+    assert "12345-1234567-1" not in seen
+    assert "[PHONE]" in seen
+    assert "[CNIC]" in seen
+
+
+def test_G7b_pii_masked_in_output(tmp_path: Path):
+    fake = FakeChatModel(responses=["Customer phone is 0300-1234567 and email test@example.com"])
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    agent = make_agent(fake, make_store(), log_path)
+
+    result = turn(agent, "Share contact", "t-pii-out")
+
+    reply = final_text(result)
+    assert "0300-1234567" not in reply
+    assert "test@example.com" not in reply
+    assert "[PHONE]" in reply
+    assert "[EMAIL]" in reply
