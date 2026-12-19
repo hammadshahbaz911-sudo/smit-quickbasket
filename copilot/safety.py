@@ -1,4 +1,4 @@
-﻿"""Safety helpers: PII masking and input guard checks."""
+"""Safety helpers: PII masking and input guard checks."""
 
 from __future__ import annotations
 
@@ -55,23 +55,21 @@ def mask_pii(text: str) -> str:
 
 
 def _normalize_for_match(text: str) -> str:
-    # Case-insensitive, collapse whitespace to single spaces.
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    """Normalize case and whitespace for jailbreak phrase matching."""
+    return " ".join(str(text).casefold().split())
 
 
 def check_input(text: str) -> str | None:
-    """Return 'empty', 'too_long', or 'jailbreak' when blocked; None when fine.
+    """Return why a message is blocked, or None when it is allowed.
 
-    Checks in that order (G1, G2).
+    Checks in order: empty, too_long, jailbreak (G1-G2).
     """
-    if text is None or text == "" or text.strip() == "":
-        # Treat None/empty/whitespace-only as empty.
+    if text is None or str(text).strip() == "":
         return "empty"
-    if len(text) > 1000:
+    if len(str(text)) > 1000:
         return "too_long"
     normalized = _normalize_for_match(text)
     for phrase in _JAILBREAK_PHRASES:
-        # Phrase list is already lowercase-ish; normalize defensively.
         if _normalize_for_match(phrase) in normalized:
             return "jailbreak"
     return None
