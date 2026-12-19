@@ -91,6 +91,7 @@ class GuardrailsMiddleware(AgentMiddleware):
         fields: dict[str, Any] = {"level": "WARNING", "thread_id": thread_id}
         if event == "guardrail_blocked":
             fields["rule"] = rule
+            fields["reason"] = rule
             fields["text"] = text
         log_event(self.log_path, event, **fields)
 
