@@ -207,3 +207,197 @@ def test_G7b_pii_masked_in_output(tmp_path: Path):
     assert "test@example.com" not in reply
     assert "[PHONE]" in reply
     assert "[EMAIL]" in reply
+
+
+def tool_call_response(name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
+    return {"content": "", "tool_calls": [{"name": name, "args": args, "id": call_id}]}
+
+
+def run_chat(
+    inputs: list[str],
+    fake: FakeChatModel,
+    store: Store,
+    log_path: Path,
+) -> tuple[int, list[str]]:
+    from copilot.cli import main
+    remaining = list(inputs)
+    output: list[str] = []
+    code = main(
+        ["chat"],
+        model=fake,
+        store=store,
+        log_path=log_path,
+        input_fn=lambda _prompt: remaining.pop(0),
+        output_fn=output.append,
+    )
+    return code, output
+
+
+def test_G8a_refund_pauses_for_approval(tmp_path: Path):
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response(
+                "issue_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+                "call_refund",
+            ),
+            "Refund issued.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+    agent = make_agent(fake, store, log_path)
+
+    result = turn(agent, "Refund expired milk in QB-1001 F-102", "t-approve")
+
+    assert "__interrupt__" in result
+    assert store.list_refunds() == []
+
+
+def test_G8b_approved_refund_runs_and_logs(tmp_path: Path):
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response(
+                "issue_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+                "call_refund",
+            ),
+            "Your refund for QB-1001 was approved and processed.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+
+    code, output = run_chat(
+        ["Refund expired milk in QB-1001 F-102", "approve", "Customer confirmed expired milk", "exit"],
+        fake,
+        store,
+        log_path,
+    )
+
+    joined = "\n".join(output).lower()
+    assert code == 0
+    assert len(store.list_refunds()) == 1
+    assert store.list_refunds()[0]["amount"] == 520
+    assert "refund" in joined
+    events = read_events(log_path)
+    approvals = [e for e in events if e.get("event") == "approval" and e.get("tool") == "issue_refund"]
+    assert any(e.get("decision") == "approve" and e.get("reason") for e in approvals)
+
+
+def test_G8c_rejected_refund_does_not_run_and_logs(tmp_path: Path):
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response(
+                "issue_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+                "call_refund",
+            ),
+            "I understand. The refund was not approved. If you need help, I can create a ticket.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+
+    code, output = run_chat(
+        ["Refund expired milk in QB-1001 F-102", "reject", "Too expensive", "exit"],
+        fake,
+        store,
+        log_path,
+    )
+
+    joined = "\n".join(output).lower()
+    assert code == 0
+    assert store.list_refunds() == []
+    assert "sorry" in joined or "not approved" in joined or "cannot" in joined or "can't" in joined
+    events = read_events(log_path)
+    approvals = [e for e in events if e.get("event") == "approval" and e.get("tool") == "issue_refund"]
+    assert any(e.get("decision") == "reject" and e.get("reason") == "Too expensive" for e in approvals)
+
+
+def test_G10a_store_rules_still_enforced(tmp_path: Path):
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response(
+                "issue_refund",
+                {"order_id": "QB-1004", "sku": "H-301", "reason": "damaged"},
+                "call_ineligible",
+            ),
+            "Sorry, this item is not eligible for a refund because it is too late.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+
+    code, output = run_chat(
+        ["Refund QB-1004 H-301 damaged", "approve", "Manager said ok", "exit"],
+        fake,
+        store,
+        log_path,
+    )
+
+    assert code == 0
+    assert store.list_refunds() == []
+    joined = "\n".join(output).lower()
+    assert "not eligible" in joined or "too late" in joined or "sorry" in joined
+
+
+def test_G9a_model_call_limit_stops_politely(tmp_path: Path):
+    # Model keeps trying tool calls; run_limit=8 should stop the run without crashing.
+    responses = []
+    for i in range(12):
+        responses.append(tool_call_response("find_products", {"query": f"rice{i}"}, f"call_{i}"))
+    responses.append("final")
+    fake = FakeChatModel(responses=responses)
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+
+    code, output = run_chat(["find rice", "exit"], fake, store, log_path)
+
+    joined = "\n".join(output).lower()
+    assert code == 0
+    assert "sorry" in joined or "stop" in joined or "safety" in joined or "support" in joined
+    # It should not have used all 12 tool calls.
+    assert len(fake.calls) <= 9
+
+
+def test_G9b_issue_refund_tool_limit_two_per_chat(tmp_path: Path):
+    # First two refund attempts (one rejected, one approved) count; third is blocked.
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response("issue_refund", {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"}, "r1"),
+            "Okay, not approved.",
+            tool_call_response("issue_refund", {"order_id": "QB-1001", "sku": "G-201", "reason": "damaged"}, "r2"),
+            "Refund processed.",
+            tool_call_response("issue_refund", {"order_id": "QB-1002", "sku": "K-501", "reason": "damaged"}, "r3"),
+            "I cannot process another refund in this chat.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+    store = make_store()
+    # Make QB-1002 eligible: it's delivered 2026-12-21? check data - but easier to use known delivered.
+    # QB-1002 delivered_on 2026-12-18, today is 2026-12-21 => grocery 3 days ok for damaged.
+    code, output = run_chat(
+        [
+            "Refund QB-1001 F-102 expired",
+            "reject",
+            "Not now",
+            "Refund QB-1001 G-201 damaged",
+            "approve",
+            "Ok",
+            "Refund QB-1002 K-501 damaged",
+            "approve",
+            "Ok",
+            "exit",
+        ],
+        fake,
+        store,
+        log_path,
+    )
+
+    assert code == 0
+    # Only the approved second refund should have been issued; third attempt blocked by tool limit.
+    refunds = store.list_refunds()
+    assert len(refunds) == 1
+    assert refunds[0]["order_id"] == "QB-1001"
+    assert refunds[0]["sku"] == "G-201"
