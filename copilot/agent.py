@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
+from langchain.agents.middleware import AgentMiddleware, AgentState, PIIMiddleware, hook_config
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.tools import tool
@@ -253,6 +254,86 @@ def build_system_prompt(store: Store) -> str:
     )
 
 
+_PII_PATTERNS = {
+    "card": r"\b(?:\d[ -]?){15}\d\b",
+    "cnic": r"\b\d{5}-\d{7}-\d\b",
+    "email": r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+    "phone": r"(?<!\d)(?:\+92[ -]?3\d{2}[ -]?\d{7}|03\d{2}[ -]?\d{7})(?!\d)",
+}
+_PII_LABELS = {"phone": "[PHONE]", "cnic": "[CNIC]", "email": "[EMAIL]", "card": "[CARD]"}
+
+
+def _pii_detector(pii_type: str):
+    """Return a PIIMiddleware detector that yields matches for one PII type."""
+    pattern = re.compile(_PII_PATTERNS[pii_type])
+
+    def detector(content: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": pii_type,
+                "value": match.group(),
+                "start": match.start(),
+                "end": match.end(),
+            }
+            for match in pattern.finditer(content)
+        ]
+
+    return detector
+
+
+class _MaskingPIIMiddleware(PIIMiddleware):
+    """PIIMiddleware that replaces matches with QuickBasket mask labels."""
+
+    def _apply_strategy(self, content: str, matches: list[dict[str, Any]]) -> str:
+        if not matches:
+            return content
+        matches = sorted(matches, key=lambda item: item["start"], reverse=True)
+        result = content
+        for match in matches:
+            label = _PII_LABELS.get(match.get("type", ""), "[REDACTED]")
+            result = result[: match["start"]] + label + result[match["end"] :]
+        return result
+
+    def _process_content(self, content: str | list[str | dict[str, Any]]) -> tuple[str | list[str | dict[str, Any]], bool]:
+        """Apply QuickBasket labels, preserving content shape."""
+        if isinstance(content, str):
+            matches = self.detector(content)
+            if not matches:
+                return content, False
+            return self._apply_strategy(content, matches), True
+
+        new_blocks: list[str | dict[str, Any]] = []
+        changed = False
+        for block in content:
+            new_block: str | dict[str, Any] = block
+            text = block if isinstance(block, str) else block.get("text")
+            if isinstance(text, str):
+                matches = self.detector(text)
+                if matches:
+                    redacted = self._apply_strategy(text, matches)
+                    new_block = redacted if isinstance(block, str) else {**block, "text": redacted}
+                    changed = True
+            new_blocks.append(new_block)
+        return (new_blocks, True) if changed else (content, False)
+
+
+def _pii_middleware() -> list[AgentMiddleware]:
+    """Mask personal data in model input, output and tool results."""
+    middleware: list[AgentMiddleware] = []
+    for pii_type in ["card", "cnic", "email", "phone"]:
+        middleware.append(
+            _MaskingPIIMiddleware(
+                pii_type,
+                detector=_pii_detector(pii_type),
+                strategy="redact",
+                apply_to_input=True,
+                apply_to_output=True,
+                apply_to_tool_results=True,
+            )
+        )
+    return middleware
+
+
 def _build_tools(store: Store) -> list[Any]:
     """Create the five tools bound to one store instance."""
 
@@ -322,6 +403,7 @@ def build_agent(
         checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
         middleware=[
             GuardrailsMiddleware(log_path, store),
+            *_pii_middleware(),
             LoggingMiddleware(log_path),
         ],
     )

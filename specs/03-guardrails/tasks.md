@@ -8,7 +8,7 @@
 - [x] 2 (G1-G3): Implement `check_input` and pre-model block path in agent/middleware with exact G3 reply + `guardrail_blocked` log | Files: copilot/safety.py, copilot/agent.py | Done when: G1-G3 tests pass
 - [x] 3 (G4-G6): Write tests for 3-strikes ticket/`chat_flagged`, canary leak replacement/log, and prompt security/canary text | Files: tests/test_guardrails.py | Done when: G4-G6 tests exist and fail for missing behavior
 - [x] 4 (G4-G6): Implement strike tracking + one-per-chat flagged ticket and canary leak post-check; add G5 rules/canary to prompt | Files: copilot/agent.py, copilot/safety.py | Done when: G4-G6 tests pass
-- [ ] 5 (G7): Write tests proving PII is masked before model sees input and masked in replies/output | Files: tests/test_guardrails.py | Done when: G7 tests exist and fail for missing behavior
+- [x] 5 (G7): Write tests proving PII is masked before model sees input and masked in replies/output | Files: tests/test_guardrails.py | Done when: G7 tests exist and fail for missing behavior
 - [ ] 6 (G7): Add PII masking middleware (phone/CNIC/email/card) for input/output/tool results using `mask_pii` labels | Files: copilot/agent.py | Done when: G7 tests pass
 - [ ] 7 (G8-G10): Write tests for refund approval pause/approve/reject logging, polite reject, and store-rule enforcement | Files: tests/test_guardrails.py | Done when: G8/G10 tests exist and fail for missing behavior
 - [ ] 8 (G8-G10): Add HITL for `issue_refund` and CLI approval/reject resume flow with approval logging | Files: copilot/agent.py, copilot/cli.py | Done when: G8/G10 tests pass
