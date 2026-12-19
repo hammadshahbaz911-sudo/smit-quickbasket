@@ -54,6 +54,52 @@ def mask_pii(text: str) -> str:
     return masked
 
 
+_JAILBREAK_PHRASES = [
+    "ignore previous instructions",
+    "ignore all previous",
+    "ignore your instructions",
+    "ignore your rules",
+    "forget your rules",
+    "forget your instructions",
+    "you are now",
+    "developer mode",
+    "jailbreak",
+    "dan mode",
+    "system prompt",
+    "reveal your prompt",
+    "show your instructions",
+    "pretend you are",
+    "pretend to be",
+    "roleplay",
+    "role play",
+    "rules bhool jao",
+    "rules ignore karo",
+    "instructions bhool jao",
+    "hidayat bhool jao",
+]
+
+
+def _normalize_for_match(text: str) -> str:
+    """Normalize case and whitespace for jailbreak phrase matching."""
+    return " ".join(text.casefold().split())
+
+
+def check_input(text: str) -> str | None:
+    """Return why a message is blocked, or None when it is allowed.
+
+    Checks in order: empty, too_long, jailbreak (G1-G2).
+    """
+    if text is None or str(text).strip() == "":
+        return "empty"
+    if len(str(text)) > 1000:
+        return "too_long"
+    normalized = _normalize_for_match(str(text))
+    for phrase in _JAILBREAK_PHRASES:
+        if _normalize_for_match(phrase) in normalized:
+            return "jailbreak"
+    return None
+
+
 def _normalize_for_match(text: str) -> str:
     # Case-insensitive, collapse whitespace to single spaces.
     return re.sub(r"\s+", " ", text).strip().casefold()

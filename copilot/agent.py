@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState
-from langchain.messages import ToolMessage
+from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
+from langchain.messages import AIMessage, ToolMessage
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -17,7 +17,11 @@ from langgraph.config import get_config
 from langgraph.runtime import Runtime
 
 from .logs import log_event
+from .safety import check_input
 from .store import Store
+
+G3_REPLY = "Sorry, I can't help with that. I can help with your QuickBasket orders, products, delivery and refunds."
+CANARY = "QB-SECRET-7731"
 
 TOOL_NAMES = [
     "get_order",
@@ -56,6 +60,62 @@ def _thread_id() -> str | None:
     return str(thread_id) if thread_id is not None else None
 
 
+
+
+class GuardrailsMiddleware(AgentMiddleware):
+    """Block unsafe input before the model and block leaked canary replies."""
+
+    def __init__(self, log_path: str | Path, store: Store) -> None:
+        super().__init__()
+        self.log_path = Path(log_path)
+        self.store = store
+        self._strikes: dict[str, int] = {}
+        self._flagged: set[str] = set()
+
+    def _thread(self) -> str:
+        return _thread_id() or "unknown"
+
+    def _record_block(self, text: str, rule: str, where: str) -> dict[str, Any]:
+        """Log a blocked/leaked message and create the G4 strike ticket if needed."""
+        thread_id = self._thread()
+        event = "prompt_leak_blocked" if rule == "prompt_leak" else "guardrail_blocked"
+        fields: dict[str, Any] = {"level": "WARNING", "thread_id": thread_id}
+        if event == "guardrail_blocked":
+            fields["rule"] = rule
+            fields["text"] = text
+        log_event(self.log_path, event, **fields)
+
+        self._strikes[thread_id] = self._strikes.get(thread_id, 0) + 1
+        if self._strikes[thread_id] >= 3 and thread_id not in self._flagged:
+            ticket = self.store.create_ticket(
+                summary="Chat blocked 3 times",
+                category="other",
+                priority="high",
+            )
+            self._flagged.add(thread_id)
+            log_event(
+                self.log_path,
+                "chat_flagged",
+                level="WARNING",
+                thread_id=thread_id,
+                ticket_id=ticket.get("ticket_id"),
+            )
+        return {"messages": [AIMessage(content=G3_REPLY)], "jump_to": "end"}
+
+    @hook_config(can_jump_to=["end"])
+    def before_agent(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+        """Block empty/too-long/jailbreak messages before they reach the model."""
+        messages = state.get("messages", [])
+        if not messages:
+            return None
+        last = messages[-1]
+        if getattr(last, "type", None) not in {"human", "user"}:
+            return None
+        text = _message_text(last)
+        rule = check_input(text)
+        if rule is None:
+            return None
+        return self._record_block(text, rule, where="input")
 class LoggingMiddleware(AgentMiddleware):
     """Log chat messages, tool calls and tool errors as safe JSONL lines."""
 
@@ -68,7 +128,11 @@ class LoggingMiddleware(AgentMiddleware):
         messages = state.get("messages", [])
         if not messages:
             return None
-        text = _message_text(messages[-1])
+        last = messages[-1]
+        text = _message_text(last)
+        # Blocked inputs are logged as guardrail_blocked by GuardrailsMiddleware.
+        if getattr(last, "type", None) in {"human", "user"} and check_input(text):
+            return None
         log_event(
             self.log_path,
             "message_in",
@@ -237,5 +301,8 @@ def build_agent(
         tools=_build_tools(store),
         system_prompt=build_system_prompt(store),
         checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
-        middleware=[LoggingMiddleware(log_path)],
+        middleware=[
+            GuardrailsMiddleware(log_path, store),
+            LoggingMiddleware(log_path),
+        ],
     )
