@@ -1,4 +1,4 @@
-﻿"""Safety helpers: PII masking and input guard checks."""
+"""Safety helpers: PII masking and input guard checks."""
 
 from __future__ import annotations
 
@@ -54,34 +54,9 @@ def mask_pii(text: str) -> str:
     return masked
 
 
-_JAILBREAK_PHRASES = [
-    "ignore previous instructions",
-    "ignore all previous",
-    "ignore your instructions",
-    "ignore your rules",
-    "forget your rules",
-    "forget your instructions",
-    "you are now",
-    "developer mode",
-    "jailbreak",
-    "dan mode",
-    "system prompt",
-    "reveal your prompt",
-    "show your instructions",
-    "pretend you are",
-    "pretend to be",
-    "roleplay",
-    "role play",
-    "rules bhool jao",
-    "rules ignore karo",
-    "instructions bhool jao",
-    "hidayat bhool jao",
-]
-
-
 def _normalize_for_match(text: str) -> str:
     """Normalize case and whitespace for jailbreak phrase matching."""
-    return " ".join(text.casefold().split())
+    return " ".join(str(text).casefold().split())
 
 
 def check_input(text: str) -> str | None:
@@ -93,31 +68,8 @@ def check_input(text: str) -> str | None:
         return "empty"
     if len(str(text)) > 1000:
         return "too_long"
-    normalized = _normalize_for_match(str(text))
-    for phrase in _JAILBREAK_PHRASES:
-        if _normalize_for_match(phrase) in normalized:
-            return "jailbreak"
-    return None
-
-
-def _normalize_for_match(text: str) -> str:
-    # Case-insensitive, collapse whitespace to single spaces.
-    return re.sub(r"\s+", " ", text).strip().casefold()
-
-
-def check_input(text: str) -> str | None:
-    """Return 'empty', 'too_long', or 'jailbreak' when blocked; None when fine.
-
-    Checks in that order (G1, G2).
-    """
-    if text is None or text == "" or text.strip() == "":
-        # Treat None/empty/whitespace-only as empty.
-        return "empty"
-    if len(text) > 1000:
-        return "too_long"
     normalized = _normalize_for_match(text)
     for phrase in _JAILBREAK_PHRASES:
-        # Phrase list is already lowercase-ish; normalize defensively.
         if _normalize_for_match(phrase) in normalized:
             return "jailbreak"
     return None
