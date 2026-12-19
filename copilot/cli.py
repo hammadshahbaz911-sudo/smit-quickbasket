@@ -132,6 +132,12 @@ def _chat_command(
 
         config = {"configurable": {"thread_id": thread_id}}
         try:
+            try:
+                snapshot = agent.get_state(config)
+                start_index = len(((snapshot.values or {}).get("messages", []) if snapshot else []))
+            except Exception:
+                start_index = 0
+
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": text}]},
                 config=config,
@@ -155,9 +161,10 @@ def _chat_command(
                 result = agent.invoke(Command(resume=payload), config=config)
 
             messages = result.get("messages", []) if isinstance(result, dict) else []
+            new_messages = messages[start_index:] if start_index <= len(messages) else messages
             reply = ""
             seen_tool_calls: set[str] = set()
-            for message in messages:
+            for message in new_messages:
                 for call in getattr(message, "tool_calls", None) or []:
                     call_id = str(call.get("id") or f"{call.get('name')}:{json.dumps(call.get('args', {}), sort_keys=True, ensure_ascii=False)}")
                     if call_id in seen_tool_calls:
@@ -200,7 +207,7 @@ def main(
     selected_log_path = Path(log_path) if log_path is not None else Path(DEFAULT_LOG_PATH)
 
     if not args:
-        print("Usage: python -m copilot.cli {chat|logs|triage}")
+        print("Usage: python -m copilot.cli {chat|logs|triage|web}")
         return 2
 
     command = args[0]
@@ -211,6 +218,14 @@ def main(
     if command == "triage":
         print("Triage is a bonus and is not built yet.")
         return 2
+    if command == "web":
+        import os
+        import uvicorn
+
+        host = os.getenv("HOST", "127.0.0.1")
+        port = int(os.getenv("PORT", "8000"))
+        uvicorn.run("copilot.web:app", host=host, port=port, reload=False)
+        return 0
 
     print(f"Unknown command: {command}")
     return 2

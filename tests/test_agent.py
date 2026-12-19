@@ -287,6 +287,28 @@ def test_R27a_chat_shows_tool_steps_then_final_reply(tmp_path: Path):
     assert "QB-1005" in joined
 
 
+def test_R27d_chat_shows_only_current_turn_tool_steps(tmp_path: Path):
+    fake = FakeChatModel(
+        responses=[
+            tool_call_response("get_order", {"order_id": "QB-1005"}, "call_qb1005_1"),
+            "Order QB-1005 is out for delivery.",
+            "Hina Baig placed it.",
+        ]
+    )
+    log_path = tmp_path / "logs" / "copilot.jsonl"
+
+    code, output = run_chat(
+        ["Where is QB-1005?", "Who placed it?", "exit"],
+        fake,
+        make_store(),
+        log_path,
+    )
+
+    joined = "\n".join(output)
+    assert code == 0
+    assert joined.count("Tool: get_order") == 1
+
+
 def test_R27b_new_chat_uses_a_different_thread_id(tmp_path: Path):
     fake = FakeChatModel(
         responses=[
