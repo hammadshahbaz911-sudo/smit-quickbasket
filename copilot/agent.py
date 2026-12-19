@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState, PIIMiddleware, hook_config
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    HumanInTheLoopMiddleware,
+    ModelCallLimitMiddleware,
+    PIIMiddleware,
+    ToolCallLimitMiddleware,
+    hook_config,
+)
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.tools import tool
@@ -403,6 +411,9 @@ def build_agent(
         checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
         middleware=[
             GuardrailsMiddleware(log_path, store),
+            ModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
+            ToolCallLimitMiddleware(tool_name="issue_refund", thread_limit=2, run_limit=2, exit_behavior="continue"),
+            HumanInTheLoopMiddleware(interrupt_on={"issue_refund": True}),
             *_pii_middleware(),
             LoggingMiddleware(log_path),
         ],

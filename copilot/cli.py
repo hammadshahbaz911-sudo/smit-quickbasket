@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from uuid import uuid4
 
+from langgraph.types import Command
+
 from .logs import log_event, last_log_events, summarize_logs
 
 DEFAULT_LOG_PATH = "logs/copilot.jsonl"
@@ -32,6 +34,27 @@ def _ask(input_fn: InputFn | None, prompt: str) -> str:
     if input_fn is None:
         return input(prompt)
     return input_fn(prompt)
+
+
+def _approval_decision(
+    interrupt_value: dict[str, Any],
+    input_fn: InputFn | None,
+    output_fn: OutputFn | None,
+) -> tuple[dict[str, Any], str, str]:
+    """Ask staff to approve or reject a paused refund action."""
+    action = (interrupt_value.get("action_requests") or [{}])[0]
+    tool = str(action.get("name", "tool"))
+    args = action.get("args", {}) or {}
+    _emit(output_fn, f"Approval needed for {tool}: {json.dumps(args, ensure_ascii=False)}")
+    while True:
+        decision = _ask(input_fn, "approve or reject? ").strip().lower()
+        if decision in {"approve", "reject"}:
+            break
+        _emit(output_fn, "Please type approve or reject.")
+    reason = _ask(input_fn, "Reason: ").strip() or ("Approved by staff" if decision == "approve" else "Rejected by staff")
+    if decision == "approve":
+        return {"decisions": [{"type": "approve"}]}, "approve", reason
+    return {"decisions": [{"type": "reject", "message": reason}]}, "reject", reason
 
 
 def _content_text(content: Any) -> str:
@@ -109,22 +132,46 @@ def _chat_command(
 
         config = {"configurable": {"thread_id": thread_id}}
         try:
-            reply = ""
-            for chunk in agent.stream(
+            result = agent.invoke(
                 {"messages": [{"role": "user", "content": text}]},
                 config=config,
-                stream_mode="values",
-            ):
-                messages = chunk.get("messages", []) if isinstance(chunk, dict) else []
-                if not messages:
-                    continue
-                latest = messages[-1]
-                for call in getattr(latest, "tool_calls", None) or []:
+            )
+            while isinstance(result, dict) and result.get("__interrupt__"):
+                interrupt_obj = result["__interrupt__"][0]
+                interrupt_value = getattr(interrupt_obj, "value", interrupt_obj)
+                value = interrupt_value if isinstance(interrupt_value, dict) else {}
+                payload, decision, reason = _approval_decision(value, input_fn, output_fn)
+                action_requests = value.get("action_requests") or []
+                tool_name = str(action_requests[0].get("name", "issue_refund")) if action_requests else "issue_refund"
+                log_event(
+                    log_path,
+                    "approval",
+                    level="INFO",
+                    thread_id=thread_id,
+                    tool=tool_name,
+                    decision=decision,
+                    reason=reason,
+                )
+                result = agent.invoke(Command(resume=payload), config=config)
+
+            messages = result.get("messages", []) if isinstance(result, dict) else []
+            reply = ""
+            seen_tool_calls: set[str] = set()
+            for message in messages:
+                for call in getattr(message, "tool_calls", None) or []:
+                    call_id = str(call.get("id") or f"{call.get('name')}:{json.dumps(call.get('args', {}), sort_keys=True, ensure_ascii=False)}")
+                    if call_id in seen_tool_calls:
+                        continue
+                    seen_tool_calls.add(call_id)
                     args = json.dumps(call.get("args", {}), ensure_ascii=False)
                     _emit(output_fn, f"Tool: {call.get('name', 'tool')} {args}")
-                if getattr(latest, "type", None) == "ai":
-                    reply = _content_text(latest.content)
-            _emit(output_fn, reply or "Sorry, I could not produce a reply.")
+                if getattr(message, "type", None) == "ai":
+                    text_out = _content_text(getattr(message, "content", ""))
+                    if text_out:
+                        reply = text_out
+            if not reply:
+                reply = "Sorry, I need to stop here for safety. Please try a simpler request or contact support."
+            _emit(output_fn, reply)
         except (EOFError, KeyboardInterrupt):
             _emit(output_fn, "Goodbye.")
             return 0
