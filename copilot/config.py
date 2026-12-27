@@ -13,6 +13,27 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def missing_settings() -> list[str]:
+    """Return names (never values) of required settings that are not set."""
+    missing = [
+        name
+        for name in (
+            "MODEL",
+            "GOOGLE_API_KEY",
+            "STORE_TODAY",
+            "EMBEDDING_MODEL",
+            "EMBEDDING_DIM",
+            "PINECONE_API_KEY",
+        )
+        if not os.getenv(name)
+    ]
+    if os.getenv("REQUESTY_API_KEY") or os.getenv("REQUESTY_BASE_URL"):
+        for name in ("REQUESTY_API_KEY", "REQUESTY_BASE_URL"):
+            if not os.getenv(name):
+                missing.append(name)
+    return missing
+
+
 def store_today() -> str:
     """Return the STORE_TODAY date as text, like '2026-12-21'."""
     value = os.getenv("STORE_TODAY")
