@@ -1,4 +1,7 @@
-﻿"""Config: model factory and store date. The only place a model is created."""
+"""Config: model/embeddings/vector factories and store date.
+
+The only place models and embedding/vector clients are created.
+"""
 
 from __future__ import annotations
 
@@ -20,21 +23,30 @@ def store_today() -> str:
     return value.strip()
 
 
+def _require_env(name: str, hint: str = "") -> str:
+    value = os.getenv(name)
+    if not value:
+        message = f"{name} is missing. Set it in .env (see .env.example)."
+        if hint:
+            message = f"{message} {hint}"
+        raise ValueError(message)
+    return value.strip()
+
+
+def _optional_env(name: str, default: str = "") -> str:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip()
+
+
 def get_model() -> Any:
     """Make the chat model named in MODEL with retries and a rate limiter.
 
-    Do not set temperature (Gemini 3 defaults to 1.0; LangChain respects that).
+    Use Requesty when its settings are present; otherwise use Gemini.
+    Do not set temperature.
     """
-    api_key = os.getenv("GOOGLE_API_KEY")
-    model_name = os.getenv("MODEL")
-    if not api_key:
-        raise ValueError(
-            "GOOGLE_API_KEY is missing. Add your Gemini key to .env (see .env.example)."
-        )
-    if not model_name:
-        raise ValueError(
-            "MODEL is missing. Set MODEL in .env (e.g. google_genai:gemini-3.1-flash-lite)."
-        )
+    model_name = _require_env("MODEL", "Example: google_genai:gemini-3.1-flash-lite.")
 
     try:
         from langchain.chat_models import init_chat_model
@@ -65,7 +77,34 @@ def get_model() -> Any:
             max_bucket_size=1,
         )
 
-    kwargs = {
+    requesty_api_key = _optional_env("REQUESTY_API_KEY")
+    requesty_base_url = _optional_env("REQUESTY_BASE_URL")
+    if requesty_api_key or requesty_base_url:
+        requesty_api_key = _require_env(
+            "REQUESTY_API_KEY", "Add your Requesty key to .env."
+        )
+        requesty_base_url = _require_env(
+            "REQUESTY_BASE_URL", "Add your Requesty base URL to .env."
+        )
+        try:
+            from langchain_openai import ChatOpenAI
+        except Exception as e:  # pragma: no cover - import error path
+            raise ImportError(
+                "Requesty chat model import failed. Install project dependencies."
+            ) from e
+
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "api_key": requesty_api_key,
+            "base_url": requesty_base_url,
+            "max_retries": 2,
+        }
+        if rate_limiter is not None:
+            kwargs["rate_limiter"] = rate_limiter
+        return ChatOpenAI(**kwargs)
+
+    _require_env("GOOGLE_API_KEY", "Add your Gemini key to .env.")
+    kwargs: dict[str, Any] = {
         "model": model_name,
         "max_retries": 2,
     }
@@ -74,6 +113,57 @@ def get_model() -> Any:
 
     # Do not pass temperature.
     return init_chat_model(**kwargs)
+
+
+def get_embeddings() -> Any:
+    """Return the embedding model from settings.
+
+    Uses Gemini embeddings (no task_type; LangChain marks pages and queries).
+    Never uses langchain-community.
+    """
+    model_name = _require_env("EMBEDDING_MODEL")
+    dim_raw = _require_env("EMBEDDING_DIM")
+    try:
+        dim = int(dim_raw)
+    except ValueError as e:
+        raise ValueError("EMBEDDING_DIM must be a whole number.") from e
+    if dim <= 0:
+        raise ValueError("EMBEDDING_DIM must be greater than 0.")
+
+    if model_name.startswith("fastembed:"):
+        raise ValueError(
+            "FastEmbed backup is not enabled. Use EMBEDDING_MODEL=gemini-embedding-001 "
+            "or ask your lead to enable the backup."
+        )
+
+    api_key = _require_env("GOOGLE_API_KEY", "Add your Gemini key to .env.")
+    try:
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+    except Exception as e:  # pragma: no cover - import error path
+        raise ImportError(
+            "Google Generative AI embeddings import failed. Install project dependencies."
+        ) from e
+
+    return GoogleGenerativeAIEmbeddings(
+        model=model_name,
+        google_api_key=api_key,
+        output_dimensionality=dim,
+    )
+
+
+def get_vector_client() -> Any:
+    """Return a Pinecone client from settings.
+
+    This is the only place the vector DB client is created.
+    """
+    api_key = _require_env("PINECONE_API_KEY", "Add your Pinecone key to .env.")
+    try:
+        from pinecone import Pinecone
+    except Exception as e:  # pragma: no cover - import error path
+        raise ImportError(
+            "Pinecone client import failed. Install project dependency 'pinecone'."
+        ) from e
+    return Pinecone(api_key=api_key)
 
 
 def _content_text(content: Any) -> str:
@@ -94,8 +184,29 @@ def _content_text(content: Any) -> str:
     return str(content)
 
 
-def main() -> None:
-    """Make one real model call for the setup check (S5)."""
+def main(argv: list[str] | None = None) -> None:
+    """Run config checks.
+
+    - no args: one real model call (Phase 1 check)
+    - `rag`: print one embedding length and Pinecone OK (Phase 2 check)
+    """
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "rag":
+        try:
+            embeddings = get_embeddings()
+            vector = [float(x) for x in embeddings.embed_query("QuickBasket delivery fee")]
+            client = get_vector_client()
+            # Lightweight call.
+            client.list_indexes()
+        except Exception as exc:
+            print(str(exc))
+            raise SystemExit(1) from None
+        print(f"Embedding length: {len(vector)}")
+        print("Pinecone OK")
+        return
+
     try:
         model = get_model()
     except (ValueError, ImportError) as exc:

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+import sqlite3
+import threading
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -105,7 +106,7 @@ def _parse_date(value: str | None) -> date | None:
 
 
 class Store:
-    def __init__(self, data_dir: str | Path = "data", today: str | None = None):
+    def __init__(self, data_dir: str | Path = "data", today: str | None = None, db_path: str | Path | None = None):
         self.data_dir = Path(data_dir)
         self.today = _parse_date(today) if today is not None else _parse_date(store_today())
         if self.today is None:
@@ -118,12 +119,103 @@ class Store:
         self._products_by_sku: dict[str, dict[str, Any]] = {
             str(p["sku"]).upper(): p for p in self._products
         }
+        self.db_path = str(db_path) if db_path is not None else None
+        self._db_lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
         # Per-store state.
         self._tickets: list[dict[str, Any]] = []
         self._refunds: list[dict[str, Any]] = []
         self._refunded_keys: set[tuple[str, str]] = set()
         self._next_ticket = 1
         self._next_refund = 1
+        if self.db_path is not None:
+            self._init_db()
+            self._load_persisted_state()
+
+    def _init_db(self) -> None:
+        assert self.db_path is not None
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._db_lock:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS store_refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    order_id TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    amount INTEGER NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS store_tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    order_id TEXT
+                )
+                """
+            )
+            self._conn.commit()
+
+    def _load_persisted_state(self) -> None:
+        assert self._conn is not None
+        with self._db_lock:
+            refund_rows = self._conn.execute(
+                "SELECT refund_id, order_id, sku, reason, amount FROM store_refunds ORDER BY refund_id"
+            ).fetchall()
+            ticket_rows = self._conn.execute(
+                "SELECT ticket_id, summary, category, priority, order_id FROM store_tickets ORDER BY ticket_id"
+            ).fetchall()
+        self._refunds = [dict(row) for row in refund_rows]
+        self._refunded_keys = {(str(r["order_id"]), str(r["sku"]).upper()) for r in self._refunds}
+        self._tickets = [dict(row) for row in ticket_rows]
+        if self._refunds:
+            self._next_refund = max(int(str(r["refund_id"]).split("-")[1]) for r in self._refunds) + 1
+        if self._tickets:
+            self._next_ticket = max(int(str(t["ticket_id"]).split("-")[1]) for t in self._tickets) + 1
+
+    def _persist_refund(self, record: dict[str, Any]) -> None:
+        if self._conn is None:
+            return
+        with self._db_lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO store_refunds (refund_id, order_id, sku, reason, amount)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    record["refund_id"],
+                    record["order_id"],
+                    record["sku"],
+                    record["reason"],
+                    int(record["amount"]),
+                ),
+            )
+            self._conn.commit()
+
+    def _persist_ticket(self, record: dict[str, Any]) -> None:
+        if self._conn is None:
+            return
+        with self._db_lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO store_tickets (ticket_id, summary, category, priority, order_id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    record["ticket_id"],
+                    record["summary"],
+                    record["category"],
+                    record["priority"],
+                    record.get("order_id"),
+                ),
+            )
+            self._conn.commit()
 
     def _load_json(self, name: str) -> list[dict[str, Any]]:
         path = self.data_dir / name
@@ -287,6 +379,7 @@ class Store:
             "amount": amount,
         }
         self._refunds.append(record)
+        self._persist_refund(record)
         return {"ok": True, "refund_id": refund_id, "amount": amount}
 
     def create_ticket(
@@ -325,6 +418,7 @@ class Store:
             "order_id": norm_order_id,
         }
         self._tickets.append(record)
+        self._persist_ticket(record)
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
