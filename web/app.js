@@ -1,4 +1,8 @@
-﻿const API_BASE = localStorage.getItem("qb_api_base") || "http://localhost:8000";
+﻿const API_BASE = localStorage.getItem("qb_api_base") || (
+  ["localhost", "127.0.0.1"].includes(location.hostname) && location.port !== "8000"
+    ? "http://localhost:8000"
+    : ""
+);
 const els = {
   loginPanel: document.getElementById("loginPanel"),
   chatPanel: document.getElementById("chatPanel"),

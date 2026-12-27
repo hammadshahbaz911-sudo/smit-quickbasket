@@ -44,7 +44,7 @@ def create_app(
     desk: TicketDesk | None = None,
     search: Any = None,
     customers: dict[str, dict[str, Any]] | None = None,
-    log_path: str | Path = "logs/copilot.jsonl",
+    log_path: str | Path | None = None,
     frontend_origin: str | None = None,
     max_messages: int | None = None,
 ) -> FastAPI:
@@ -52,7 +52,9 @@ def create_app(
     from .config import get_embeddings, get_model, get_vector_client, store_today
 
     app = FastAPI(title="QuickBasket Customer Assistant")
-    app.state.log_path = str(log_path) if log_path is not None else "logs/copilot.jsonl"
+    app.state.log_path = (
+        str(log_path) if log_path is not None else os.getenv("LOG_PATH", "logs/copilot.jsonl")
+    )
     db_path = os.getenv("DB_PATH", "db/quickbasket.db")
     app.state.store = store or Store(db_path=db_path)
     app.state.desk = desk or TicketDesk(db_path=db_path, triage_model=model)

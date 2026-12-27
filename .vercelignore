@@ -1,0 +1,22 @@
+# Local-only files (not needed by the Vercel FastAPI function)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.vercel/
+logs/
+db/
+tests/
+specs/
+evals/
+Phase2/
+*.pdf
+*.docx
+web/
+README.md
+AGENTS.md
+CLIENT-BRIEF.md
+TECH-REQUIREMENTS.md
+.env
+.env.*

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QuickBasket Support</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <p class="eyebrow"><span class="brand-dot" aria-hidden="true"></span>QuickBasket</p>
+        <h1>Customer support</h1>
+        <p class="sub">Orders, delivery, refunds, and tickets in one place.</p>
+      </div>
+      <div id="sessionInfo" class="session-info hidden">
+        <span id="customerLabel" class="customer-label"></span>
+        <button id="logoutBtn" class="secondary" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section id="loginPanel" class="card login-card">
+        <h2>Sign in</h2>
+        <p class="muted">Enter your customer ID and the last 4 digits of your phone number.</p>
+        <form id="loginForm" class="stack">
+          <label for="customerId">Customer ID
+            <input id="customerId" name="customer_id" placeholder="C-101" autocomplete="username" required />
+          </label>
+          <label for="last4">Last 4 phone digits
+            <input id="last4" name="last4" placeholder="4567" inputmode="numeric" maxlength="4" required />
+          </label>
+          <button id="loginBtn" type="submit">Sign in</button>
+          <p id="loginError" class="error" aria-live="polite"></p>
+        </form>
+        <p class="muted small hint">Demo account: C-101 / 4567</p>
+      </section>
+
+      <section id="chatPanel" class="card chat-card hidden">
+        <div class="panel-head">
+          <div>
+            <h2>Chat</h2>
+            <p id="chatMeta" class="muted small"></p>
+          </div>
+          <button id="refreshTicketsBtn" class="secondary" type="button">Refresh tickets</button>
+        </div>
+
+        <div id="messages" class="messages" aria-live="polite"></div>
+        <div id="typing" class="typing hidden">Assistant is replying...</div>
+
+        <form id="chatForm" class="composer">
+          <input id="messageInput" placeholder="Ask about an order, delivery, refund, or policy..." autocomplete="off" />
+          <button id="sendBtn" type="submit">Send</button>
+        </form>
+        <p id="chatError" class="error" aria-live="polite"></p>
+      </section>
+
+      <section id="ticketsPanel" class="card tickets-card hidden">
+        <div class="panel-head">
+          <h2>My tickets</h2>
+          <span class="muted small">Status &amp; replies</span>
+        </div>
+        <div id="ticketsList" class="tickets"></div>
+      </section>
+    </main>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>
