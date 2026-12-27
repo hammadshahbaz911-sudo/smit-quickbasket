@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -187,6 +188,93 @@ def _chat_command(
             _emit(output_fn, "Sorry, something went wrong. I can create a ticket for you.")
 
 
+def _rebuild_index_command() -> int:
+    """Rebuild the help center vector index (Feature 4, K5)."""
+    from .config import get_embeddings, get_vector_client
+    from .knowledge import build_index
+
+    collection = os.getenv("PINECONE_INDEX", "quickbasket-help").strip() or "quickbasket-help"
+    try:
+        build_index(get_vector_client(), get_embeddings(), collection=collection)
+    except Exception as exc:
+        print(f"Could not rebuild the help index: {exc}")
+        return 1
+    return 0
+
+
+def _db_path_from_args(args: list[str]) -> tuple[str, list[str]]:
+    db_path = os.getenv("DB_PATH", "db/quickbasket.db")
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--db-path" and i + 1 < len(args):
+            db_path = args[i + 1]
+            i += 2
+            continue
+        rest.append(args[i])
+        i += 1
+    return db_path, rest
+
+
+def _staff_command(args: list[str], db_path: str) -> int:
+    if not args:
+        print("Usage: python -m copilot.cli staff {tickets|show-ticket|reply-ticket|set-status|approve-refund|reject-refund} ...")
+        return 2
+    sub = args[0]
+    from .store import Store
+    from .tickets import TicketDesk, approve_refund_ticket, reject_refund_ticket
+
+    desk = TicketDesk(db_path=db_path)
+    store = Store(db_path=db_path)
+    try:
+        if sub == "tickets":
+            print(json.dumps(desk.open_tickets(), ensure_ascii=False, indent=2))
+            return 0
+        if sub == "show-ticket" and len(args) >= 2:
+            ticket = desk.get(args[1])
+            if ticket is None:
+                print(json.dumps({"ok": False, "error": "Ticket not found."}, ensure_ascii=False))
+                return 2
+            print(json.dumps(ticket, ensure_ascii=False, indent=2))
+            return 0
+        if sub == "reply-ticket" and len(args) >= 3:
+            ticket_id = args[1]
+            text = " ".join(args[2:])
+            result = desk.reply(ticket_id, text)
+            if result.get("ok"):
+                log_event(DEFAULT_LOG_PATH, "ticket_updated", level="INFO", ticket_id=ticket_id, action="reply")
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result.get("ok") else 2
+        if sub == "set-status" and len(args) >= 3:
+            ticket_id, status = args[1], args[2]
+            result = desk.set_status(ticket_id, status)
+            if result.get("ok"):
+                log_event(DEFAULT_LOG_PATH, "ticket_updated", level="INFO", ticket_id=ticket_id, status=status)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result.get("ok") else 2
+        if sub == "approve-refund" and len(args) >= 2:
+            ticket_id = args[1]
+            result = approve_refund_ticket(desk, store, ticket_id)
+            if result.get("ok"):
+                log_event(DEFAULT_LOG_PATH, "refund_paid", level="INFO", ticket_id=ticket_id, refund_id=result.get("refund_id"), amount=result.get("amount"))
+                log_event(DEFAULT_LOG_PATH, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved")
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result.get("ok") else 2
+        if sub == "reject-refund" and len(args) >= 3:
+            ticket_id = args[1]
+            reason = " ".join(args[2:])
+            result = reject_refund_ticket(desk, ticket_id, reason)
+            if result.get("ok"):
+                log_event(DEFAULT_LOG_PATH, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved", action="reject_refund")
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result.get("ok") else 2
+    except Exception as exc:
+        print(f"Error: {exc}")
+        return 2
+    print("Usage: python -m copilot.cli staff {tickets|show-ticket|reply-ticket|set-status|approve-refund|reject-refund} ...")
+    return 2
+
+
 def main(
     argv: Sequence[str] | None = None,
     log_path: str | Path | None = None,
@@ -196,11 +284,13 @@ def main(
     output_fn: OutputFn | None = None,
 ) -> int:
     """Dispatch terminal commands. Returns a process exit code."""
-    args = list(sys.argv[1:] if argv is None else argv)
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    db_path, args = _db_path_from_args(raw_args)
+    os.environ.setdefault("DB_PATH", db_path)
     selected_log_path = Path(log_path) if log_path is not None else Path(DEFAULT_LOG_PATH)
 
     if not args:
-        print("Usage: python -m copilot.cli {chat|logs|triage}")
+        print("Usage: python -m copilot.cli {chat|logs|rebuild-index|triage|staff}")
         return 2
 
     command = args[0]
@@ -208,9 +298,25 @@ def main(
         return _logs_command(args[1:], selected_log_path)
     if command == "chat":
         return _chat_command(selected_log_path, model, store, input_fn, output_fn)
+    if command == "rebuild-index":
+        return _rebuild_index_command()
     if command == "triage":
-        print("Triage is a bonus and is not built yet.")
-        return 2
+        if len(args) < 2:
+            print('Usage: python -m copilot.cli triage "message"')
+            return 2
+        message = args[1]
+        from .triage import triage_message
+
+        try:
+            result = triage_message(message, model)
+        except Exception as exc:
+            print(f"Error: {exc}")
+            return 2
+        payload = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    if command == "staff":
+        return _staff_command(args[1:], db_path)
 
     print(f"Unknown command: {command}")
     return 2
